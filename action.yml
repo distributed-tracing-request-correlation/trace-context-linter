@@ -1,0 +1,143 @@
+name: 'tracelint'
+description: 'Scan a codebase for places where distributed-trace context is likely dropped.'
+author: 'distributed-tracing.com'
+
+branding:
+  icon: 'git-branch'
+  color: 'blue'
+
+inputs:
+  paths:
+    description: 'Space-separated files or directories to scan.'
+    required: false
+    default: '.'
+  format:
+    description: 'Output format written to the log: text, json, sarif or github.'
+    required: false
+    default: 'github'
+  severity:
+    description: 'Minimum severity to report: info, warning or error.'
+    required: false
+    default: 'info'
+  select:
+    description: 'Comma-separated rule ids to enable (default: all).'
+    required: false
+    default: ''
+  ignore:
+    description: 'Comma-separated rule ids to disable.'
+    required: false
+    default: ''
+  config:
+    description: 'Path to a .tracelint.toml or pyproject.toml holding the config.'
+    required: false
+    default: ''
+  baseline:
+    description: 'Path to a baseline JSON file whose findings are suppressed.'
+    required: false
+    default: ''
+  upload-sarif:
+    description: 'Also write SARIF and upload it to GitHub code scanning.'
+    required: false
+    default: 'true'
+  sarif-file:
+    description: 'Where to write the SARIF report.'
+    required: false
+    default: 'tracelint.sarif'
+  fail-on-findings:
+    description: 'Fail the step when findings are reported.'
+    required: false
+    default: 'true'
+  python-version:
+    description: 'Python version used to run the linter (3.11+ required).'
+    required: false
+    default: '3.12'
+
+outputs:
+  findings:
+    description: 'Number of findings reported.'
+    value: ${{ steps.run.outputs.findings }}
+  sarif-file:
+    description: 'Path to the SARIF report, if one was written.'
+    value: ${{ steps.run.outputs.sarif-file }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Run tracelint
+      id: run
+      shell: bash
+      env:
+        TRACELINT_DIR: ${{ github.action_path }}
+        INPUT_PATHS: ${{ inputs.paths }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_SEVERITY: ${{ inputs.severity }}
+        INPUT_SELECT: ${{ inputs.select }}
+        INPUT_IGNORE: ${{ inputs.ignore }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_BASELINE: ${{ inputs.baseline }}
+        INPUT_UPLOAD_SARIF: ${{ inputs.upload-sarif }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        INPUT_FAIL: ${{ inputs.fail-on-findings }}
+      run: |
+        set -euo pipefail
+
+        args=()
+        if [ -n "$INPUT_SEVERITY" ]; then args+=(--severity "$INPUT_SEVERITY"); fi
+        if [ -n "$INPUT_SELECT" ];   then args+=(--select "$INPUT_SELECT"); fi
+        if [ -n "$INPUT_IGNORE" ];   then args+=(--ignore "$INPUT_IGNORE"); fi
+        if [ -n "$INPUT_CONFIG" ];   then args+=(--config "$INPUT_CONFIG"); fi
+        if [ -n "$INPUT_BASELINE" ]; then args+=(--baseline "$INPUT_BASELINE"); fi
+
+        # shellcheck disable=SC2206
+        targets=($INPUT_PATHS)
+
+        # The SARIF pass is separate so the log stays readable and the upload
+        # step always has a file, whatever --format was asked for.
+        sarif_out=""
+        if [ "$INPUT_UPLOAD_SARIF" = "true" ]; then
+          sarif_out="$INPUT_SARIF_FILE"
+          PYTHONPATH="$TRACELINT_DIR" python -m tracelint \
+            --format sarif --output "$sarif_out" --exit-zero \
+            "${args[@]}" "${targets[@]}"
+        fi
+
+        json_out="$(mktemp)"
+        PYTHONPATH="$TRACELINT_DIR" python -m tracelint \
+          --format json --output "$json_out" --exit-zero \
+          "${args[@]}" "${targets[@]}"
+        count="$(python -c "import json,sys; print(json.load(open(sys.argv[1]))['summary']['findings'])" "$json_out")"
+
+        echo "findings=$count" >> "$GITHUB_OUTPUT"
+        echo "sarif-file=$sarif_out" >> "$GITHUB_OUTPUT"
+
+        set +e
+        PYTHONPATH="$TRACELINT_DIR" python -m tracelint \
+          --format "$INPUT_FORMAT" --no-color "${args[@]}" "${targets[@]}"
+        status=$?
+        set -e
+
+        {
+          echo "### tracelint"
+          echo ""
+          echo "\`$count\` finding(s). Rule reference: \`docs/rules.md\`."
+        } >> "$GITHUB_STEP_SUMMARY"
+
+        if [ "$status" -eq 2 ]; then
+          exit 2
+        fi
+        if [ "$INPUT_FAIL" = "true" ] && [ "$count" -gt 0 ]; then
+          exit 1
+        fi
+        exit 0
+
+    - name: Upload SARIF
+      if: ${{ always() && inputs.upload-sarif == 'true' && steps.run.outputs.sarif-file != '' }}
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ steps.run.outputs.sarif-file }}
+        category: tracelint

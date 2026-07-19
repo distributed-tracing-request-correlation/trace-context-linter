@@ -1,0 +1,29 @@
+# tracelint configuration for this repository.
+#
+# The linter's own test fixtures are deliberately broken, so they are excluded
+# from self-scans. Copy this file into your project and adjust as needed.
+
+[tracelint]
+# Minimum severity to report: info | warning | error
+severity = "info"
+
+# Output format: text | json | sarif | github
+format = "text"
+
+# Rules to run. Omit to run all of them.
+# select = ["TC001", "TC002", "TC003", "TC004", "TC005"]
+
+# Rules to skip.
+ignore = []
+
+# Extra glob patterns to skip, added to the built-in excludes.
+exclude = [
+  "tests/fixtures/**",
+  "examples/**",
+]
+
+# Suppress everything recorded in this file.
+# baseline = ".tracelint-baseline.json"
+
+# Report findings but always exit 0.
+exit_zero = false
